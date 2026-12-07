@@ -3,19 +3,27 @@
  *   data-tool   工具 id（省略時從 github.io/<repo>/ 網址判斷）
  *   data-pos    按鈕位置 br（右下，預設）｜bl（左下）
  *   data-float  "0" 不顯示浮動按鈕，改由工具自己呼叫 MKFeedback.open()（例如放進 ⚙ 常用設定）
+ *   data-compact "1" 只顯示圓形 💬 圖示｜"m" 只在手機（≤480px）縮成圖示
+ *   data-bottom 按鈕再往上墊高幾 px（工具底部有固定列時）
+ *   data-avoid  "0" 關閉自動避讓（預設開：按鈕底下有「固定在畫面上的可點元素」時，
+ *               矮的底部列或側欄底部按鈕→按鈕抬到它上方；大彈窗或全螢幕畫面→按鈕暫時收起；
+ *               會捲動的清單不管）
  *   data-url    覆寫後端網址（測試用）
  * 只送使用者填的內容＋工具 id、網址（不含 # 與 ? 後面的資料）、瀏覽器、螢幕大小；不讀工具的任何存檔。
  * 樣式全在 Shadow DOM 裡，不會影響工具，也不會被工具的 CSS 影響。 */
 (function(){
   'use strict';
   if(window.MKFeedback) return;
-  var VER = '1.2.0';
+  var VER = '1.3.0';
   var DEFAULT_URL = 'https://script.google.com/macros/s/AKfycbw9fECFVK7qbLQtUasTXmT7Hk5tJbSKLFMZHf1uJ41RNQj9PQpm-ydlYqB9GEz6klc/exec';
   var S = document.currentScript || {getAttribute: function(){ return null; }};
   var attr = function(k){ return S.getAttribute ? S.getAttribute('data-' + k) : null; };
   var URL_ = attr('url') || (window.MKFeedbackConfig && MKFeedbackConfig.url) || DEFAULT_URL;
   var POS = attr('pos') === 'bl' ? 'bl' : 'br';
   var FLOAT = attr('float') !== '0';
+  var COMPACT = attr('compact') === '1' ? 'cp' : attr('compact') === 'm' ? 'cpm' : '';
+  var LIFT = Math.max(0, Math.min(400, parseInt(attr('bottom'), 10) || 0));
+  var AVOID = attr('avoid') !== '0';
   var TOOL = (attr('tool') || guessTool()).slice(0, 60);
   var K = 'mkfb.';                     // localStorage 前綴（同網域所有工具共用：冷卻與每日上限一起算）
   var COOLDOWN = 30 * 1000, DAILY = 10, MAXLEN = 1000;
@@ -49,13 +57,17 @@
   var CSS =
     ':host{all:initial}' +
     '*{box-sizing:border-box;font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif}' +
-    '.fab{position:fixed;bottom:18px;z-index:2147483000;display:flex;align-items:center;gap:7px;padding:12px 22px;border-radius:999px;border:2px solid #fff;' +
+    '.fab{position:fixed;bottom:calc(18px + var(--lift,0px));z-index:2147483000;display:flex;align-items:center;gap:7px;padding:12px 22px;border-radius:999px;border:2px solid #fff;' +
       'background:#e8590c;color:#fff;font-size:17px;font-weight:700;letter-spacing:.04em;box-shadow:0 6px 20px rgba(232,89,12,.45),0 2px 6px rgba(0,0,0,.25);cursor:pointer;transition:transform .15s,box-shadow .15s,background .15s;animation:mkfbIn .5s ease-out,mkfbPulse 2.4s ease-in-out 1s 3}' +
     '.fab .ic{font-size:21px;line-height:1}' +
     '.fab:hover,.fab:focus-visible{background:#c94a06;transform:translateY(-3px);box-shadow:0 10px 26px rgba(232,89,12,.55),0 3px 8px rgba(0,0,0,.25)}.fab:focus-visible{outline:3px solid #1c7ed6;outline-offset:3px}' +
     '@keyframes mkfbIn{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}' +
     '@keyframes mkfbPulse{0%,100%{box-shadow:0 6px 20px rgba(232,89,12,.45),0 0 0 0 rgba(232,89,12,.5)}50%{box-shadow:0 6px 20px rgba(232,89,12,.45),0 0 0 12px rgba(232,89,12,0)}}' +
-    '@media (max-width:480px){.fab{padding:11px 18px;font-size:16px;bottom:14px}}' +
+    '@media (max-width:480px){.fab{padding:11px 18px;font-size:16px;bottom:calc(14px + var(--lift,0px))}}' +
+    '.fab.cp{padding:0;width:54px;height:54px;justify-content:center}.fab.cp .tx{display:none}.fab.cp .ic{font-size:24px}' +
+    '@media (max-width:480px){.fab.cpm{padding:0;width:52px;height:52px;justify-content:center}.fab.cpm .tx{display:none}.fab.cpm .ic{font-size:23px}}' +
+    '.fab.hid{opacity:0;visibility:hidden;pointer-events:none;transform:translateY(12px);animation:none}' +
+    '.fab{transition:transform .15s,box-shadow .15s,background .15s,bottom .2s,opacity .2s}' +
     '.br{right:18px}.bl{left:18px}@media (max-width:480px){.br{right:12px}.bl{left:12px}}' +
     '.ov{position:fixed;inset:0;z-index:2147483001;background:rgba(20,16,10,.45);display:flex;align-items:center;justify-content:center;padding:14px}' +
     '.box{width:min(440px,100%);max-height:calc(100vh - 28px);overflow:auto;background:#fffdf7;color:#2d261c;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.35);padding:18px 18px 14px;font-size:14px;line-height:1.6}' +
@@ -97,10 +109,18 @@
     // 列印時整個藏起來（宿主在 light DOM，規則要放在文件上）
     var ps = document.createElement('style'); ps.textContent = '@media print{#mkfb-host,#mkfb-spacer{display:none!important}}'; document.head.appendChild(ps);
     if(FLOAT){
-      fab = el('<button class="fab ' + POS + '" type="button" aria-haspopup="dialog" title="回報問題或給建議"><span class="ic" aria-hidden="true">💬</span>意見回饋</button>');
+      fab = el('<button class="fab ' + POS + (COMPACT ? ' ' + COMPACT : '') + '" type="button" aria-haspopup="dialog" aria-label="意見回饋" title="意見回饋：回報問題或給建議"><span class="ic" aria-hidden="true">💬</span><span class="tx">意見回饋</span></button>');
       fab.addEventListener('click', open);
       root.appendChild(fab);
+      if(LIFT) fab.style.setProperty('--lift', LIFT + 'px');
       spacer();
+      if(AVOID){
+        var t = null, kick = function(){ if(!t) t = setTimeout(function(){ t = null; dodge(); }, 120); };
+        setInterval(dodge, 900);
+        window.addEventListener('scroll', kick, true); window.addEventListener('resize', kick);
+        document.addEventListener('click', kick, true); document.addEventListener('keyup', kick, true);
+        setTimeout(dodge, 300);
+      }
     }
   }
 
@@ -123,6 +143,42 @@
     sp.id = 'mkfb-spacer'; sp.setAttribute('aria-hidden', 'true');
     sp.style.cssText = 'height:76px;margin:0;padding:0;border:0;background:' + bg + ';pointer-events:none';
     b.insertBefore(sp, host);
+  }
+
+  // 自動避讓：只看「固定在畫面上」的可點元素（底部導覽列、彈窗按鈕、浮動工具列）；
+  // 一般捲動內容不管（捲到底有頁尾墊高）。canvas 不算（遊戲畫面整片都是 canvas）。
+  var HIT = 'a[href],button,input,select,textarea,label,summary,[onclick],[role=button],[role=tab],[tabindex]:not([tabindex="-1"])';
+  function dodge(){
+    if(!fab || state.open || document.hidden) return;
+    var vh = window.innerHeight, vw = window.innerWidth;
+    // 先在原位量（關掉動畫才量得到原位），避免抬高後又判斷沒衝突而上下跳
+    var prev = fab.style.getPropertyValue('--lift');
+    fab.style.transition = 'none'; fab.style.setProperty('--lift', LIFT + 'px');
+    var r = fab.getBoundingClientRect(), extra = 0, hide = false;
+    fab.style.setProperty('--lift', prev); void fab.offsetWidth; fab.style.transition = '';
+    if(!r.width) return;
+    var pts = [[r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3], [r.left + r.width / 2, r.top + r.height / 2]];
+    for(var i = 0; i < pts.length; i++){
+      var st = document.elementsFromPoint(pts[i][0], pts[i][1]), e = null;
+      for(var j = 0; j < st.length; j++){ if(st[j] !== host && st[j] !== document.body && st[j] !== document.documentElement){ e = st[j]; break; } }
+      if(!e || e.id === 'mkfb-spacer') continue;
+      var hit = e.closest(HIT); if(!hit) continue;
+      var anc = null, scroller = false;
+      for(var a = hit; a && a !== document.body && a !== document.documentElement; a = a.parentElement){
+        var cs = getComputedStyle(a);
+        if(cs.position === 'fixed' || cs.position === 'sticky'){ anc = a; break; }
+        if(a !== hit && /(auto|scroll)/.test(cs.overflowY) && a.scrollHeight > a.clientHeight + 2) scroller = true;
+      }
+      if(!anc) continue;
+      var ar = anc.getBoundingClientRect(), big = ar.width >= vw * 0.6 && ar.height >= vh * 0.6, hr = hit.getBoundingClientRect();
+      if(ar.height < vh * 0.4 && ar.bottom >= vh - 6) extra = Math.max(extra, Math.ceil(r.bottom - ar.top + 10));   // 矮的底部列：抬到整條上方
+      else if(big) hide = true;                                   // 大彈窗／全螢幕畫面：先收起
+      else if(scroller) continue;                                 // 側欄裡會捲動的清單：不管
+      else if(hr.top > vh * 0.55) extra = Math.max(extra, Math.ceil(r.bottom - hr.top + 10));   // 側欄底部的按鈕：抬到它上方
+      else hide = true;
+    }
+    fab.style.setProperty('--lift', (LIFT + extra) + 'px');
+    fab.classList.toggle('hid', hide);
   }
 
   function open(){
@@ -222,5 +278,5 @@
 
   function init(){ if(URL_) mount(); }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
-  window.MKFeedback = {open: open, close: close, tool: TOOL, version: VER, ready: function(){ return !!URL_; }};
+  window.MKFeedback = {open: open, close: close, tool: TOOL, version: VER, ready: function(){ return !!URL_; }, dodge: dodge};
 })();
